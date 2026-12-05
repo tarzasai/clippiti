@@ -16,8 +16,9 @@ env:
   FFMPEG_LINUX_URL: https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
   FFMPEG_WINDOWS_URL: https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
   # libmpv for Windows: shinchiro mpv-dev build, pinned by tag + sha256.
-  MPV_WINDOWS_URL: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261003/mpv-dev-x86_64-20261003-git-3186d369f9.7z
-  MPV_WINDOWS_SHA256: b8c2d656c1584d5f08196fcee5c2d0783d1f76021897c4e0b3cc30f94c79522e
+  # shinchiro prunes old releases; if this 404s, re-pin to a current one.
+  MPV_WINDOWS_URL: https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-dev-x86_64-20261204-git-97f1d50712.7z
+  MPV_WINDOWS_SHA256: eab23d8f7ccdc68e09c12372338a23fee8e279e6f74ddccc5b449cf2919ad201
 
 jobs:
   linux-appimage:
@@ -40,7 +41,7 @@ jobs:
       - name: Fetch static ffmpeg
         run: |
           mkdir -p native
-          curl -L "${FFMPEG_LINUX_URL}" -o ffmpeg.tar.xz
+          curl -fL "${FFMPEG_LINUX_URL}" -o ffmpeg.tar.xz
           tar -xf ffmpeg.tar.xz
           cp ffmpeg-*-amd64-static/ffmpeg native/ffmpeg
           chmod +x native/ffmpeg
@@ -77,7 +78,7 @@ jobs:
 
       - name: Build AppImage
         run: |
-          curl -L -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          curl -fL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool
           ./appimagetool --appimage-extract-and-run AppDir "Clippiti-${GITHUB_REF_NAME}-x86_64.AppImage"
 
@@ -104,7 +105,7 @@ jobs:
       - name: Fetch ffmpeg
         shell: pwsh
         run: |
-          curl.exe -L "$env:FFMPEG_WINDOWS_URL" -o ffmpeg.zip
+          curl.exe -fL "$env:FFMPEG_WINDOWS_URL" -o ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_extract
           $ff = Get-ChildItem -Recurse ffmpeg_extract -Filter ffmpeg.exe | Select-Object -First 1
           New-Item -ItemType Directory -Force native | Out-Null
@@ -115,7 +116,7 @@ jobs:
         shell: pwsh
         run: |
           # python-mpv loads mpv-2.dll from the application directory on Windows.
-          curl.exe -L "$env:MPV_WINDOWS_URL" -o mpv-dev.7z
+          curl.exe -fL "$env:MPV_WINDOWS_URL" -o mpv-dev.7z
           $hash = (Get-FileHash mpv-dev.7z -Algorithm SHA256).Hash.ToLower()
           if ($hash -ne $env:MPV_WINDOWS_SHA256) {
             throw "libmpv archive sha256 mismatch: got $hash expected $env:MPV_WINDOWS_SHA256"
