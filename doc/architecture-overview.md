@@ -60,7 +60,7 @@ C4Context
 
 ## Core Runtime Artifacts
 
-- Session directory: `<workdir>/sessions/<session_id>/`
+- Session directory: `<workdir>/sessions/<session_id>/` (`<timestamp>_<pid>_<random>`, unique per instance)
 - Live playlist: `<session_dir>/live.m3u8`
 - HLS segments: `<session_dir>/seg_*.ts`
 - Optional stderr logs for remux/export processes when debug logging is enabled (the buffer ffmpeg's warnings are forwarded to the main log instead).

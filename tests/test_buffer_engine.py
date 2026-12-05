@@ -396,3 +396,26 @@ def test_start_pipeline_cancel_while_waiting(tmp_path: Path, monkeypatch) -> Non
     assert False
   except RuntimeError as exc:
     assert "cancelled" in str(exc)
+
+
+def test_start_pipeline_same_second_sessions_get_distinct_dirs(tmp_path: Path, monkeypatch) -> None:
+  meta = StreamMetadata(plugin="x", author="a", category="c", title="t")
+  _install_pipeline_fakes(monkeypatch, write_playlist=True, pump=_FakePump(poll_values=[None]))
+  monkeypatch.setattr(be.time, "strftime", lambda *_: "20260101_000000")
+
+  kwargs = dict(
+    workdir=tmp_path,
+    ffmpeg_path="ffmpeg",
+    url="https://x",
+    quality="best",
+    stream=object(),
+    segment_seconds=5,
+    window_segments=12,
+    metadata=meta,
+  )
+  first = be.start_single_session_pipeline(**kwargs)
+  second = be.start_single_session_pipeline(**kwargs)
+
+  assert first.segment_dir != second.segment_dir
+  be.cleanup_runtime_artifacts(first)
+  assert second.playlist_path.exists()
