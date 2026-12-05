@@ -46,6 +46,10 @@ PYTHONPATH=src ./.venv/bin/python -m pytest -q
 
 ## Logging Tips
 
-Use `--verbose` to include startup and process diagnostics.
+Use `--verbose` to include startup and process diagnostics. Verbose runs also log mpv's warnings and errors (`mpv[warn] ...`), the buffer ffmpeg's warnings such as timestamp discontinuities (`ffmpeg segmenter: ...`), Streamlink's per-segment debug output, and an A/V offset sample every 10 s (`av-sync: ...`). Streamlink's output is high-volume, so expect large logs on long sessions.
 
-When debug logs are enabled, stderr logs for pipeline/remux commands may be written to session/output paths and can be inspected after failures.
+Regardless of `--verbose`, Clippiti checks the live player's audio/video offset every second and logs a warning when audio stays more than 0.5 s behind or ahead of the video for 3 s (and an info line when it recovers). If the audio is audibly out of sync but no such warning appears, the player is in sync with the stream's timestamps and the offset comes from upstream (Streamlink, or the stream itself).
+
+When launched from Lurkiti with debug logging enabled, Lurkiti passes `--verbose` and keeps the output in a log under `<tmp>/lurkiti/`.
+
+When debug logs are enabled, stderr logs for remux commands may be written next to the output files and can be inspected after failures.

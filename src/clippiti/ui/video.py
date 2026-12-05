@@ -20,6 +20,11 @@ os.environ["LC_NUMERIC"] = "C"
 locale.setlocale(locale.LC_NUMERIC, "C")
 
 
+def _forward_mpv_log(level: str, prefix: str, text: str) -> None:
+  # Called on mpv's event thread; only installed in verbose mode.
+  log.debug("mpv[%s] %s: %s", level, prefix, text.rstrip())
+
+
 class VideoSurface(QOpenGLWidget):
   frame_ready = pyqtSignal()
   DEFAULT_VOLUME = 70
@@ -138,6 +143,9 @@ class VideoSurface(QOpenGLWidget):
     # active; the SW path handles rotation correctly. Playback is unaffected
     # (still hardware-decoded and GPU-rendered).
     player_options["screenshot_sw"] = "yes"
+    if log.isEnabledFor(logging.DEBUG):
+      player_options["log_handler"] = _forward_mpv_log
+      player_options["loglevel"] = "warn"
 
     self.player = self._create_player(player_options)
     self._install_decoder_logging()
@@ -313,6 +321,19 @@ class VideoSurface(QOpenGLWidget):
       return False
     self._screenshot_futures.add(future)
     return True
+
+  def av_offset(self) -> float | None:
+    """Return the audio position minus the video position, in seconds."""
+    if self.player is None:
+      return None
+    try:
+      audio_pts = self.player.audio_pts
+      position = self.player.time_pos
+    except Exception:
+      return None
+    if audio_pts is None or position is None:
+      return None
+    return float(audio_pts) - float(position)
 
   def live_lag_seconds(self) -> float | None:
     """Return how far behind the live edge the player is currently displaying.

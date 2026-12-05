@@ -34,7 +34,6 @@ class SessionRuntime:
   status: str = "loading"
   stream_pump: StreamPump | None = None
   ffmpeg_proc: subprocess.Popen | None = None
-  ffmpeg_stderr_path: Path | None = None
 
   @property
   def buffer_seconds(self) -> int:
@@ -70,17 +69,20 @@ def _child_process_kwargs() -> dict[str, object]:
   return kwargs
 
 
-def _stderr_log_path(segment_dir: Path, name: str) -> Path | None:
-  if not log.isEnabledFor(logging.DEBUG):
-    return None
-  return segment_dir / name
-
-
-def _stderr_target(stderr_path: Path | None):
-  if stderr_path is None:
-    return subprocess.DEVNULL, None
-  stderr_fp = stderr_path.open("wb")
-  return stderr_fp, stderr_fp
+def _forward_stderr(stream) -> None:
+  """Log ffmpeg segmenter diagnostics (e.g. timestamp discontinuities) as they happen."""
+  try:
+    for raw in iter(stream.readline, b""):
+      line = raw.decode("utf-8", errors="replace").rstrip()
+      if line:
+        log.warning("ffmpeg segmenter: %s", line)
+  except (OSError, ValueError):
+    pass
+  finally:
+    try:
+      stream.close()
+    except OSError:
+      pass
 
 
 def start_single_session_pipeline(
@@ -106,15 +108,13 @@ def start_single_session_pipeline(
   segment_dir.mkdir(parents=True, exist_ok=True)
   (segment_dir / "owner.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
   playlist_path = segment_dir / "live.m3u8"
-  ffmpeg_stderr_path = _stderr_log_path(segment_dir, "ffmpeg.stderr.log")
-
-  ffmpeg_stderr_target, ffmpeg_stderr_fp = _stderr_target(ffmpeg_stderr_path)
+  verbose = log.isEnabledFor(logging.DEBUG)
 
   ffmpeg_cmd = [
     ffmpeg_path,
     "-hide_banner",
     "-loglevel",
-    "error",
+    "warning" if verbose else "error",
     "-y",
     "-i",
     "pipe:0",
@@ -159,12 +159,16 @@ def start_single_session_pipeline(
       ffmpeg_cmd,
       stdin=subprocess.PIPE,
       stdout=subprocess.DEVNULL,
-      stderr=ffmpeg_stderr_target,
+      stderr=subprocess.PIPE if verbose else subprocess.DEVNULL,
       **child_kwargs,
     )
     if ffmpeg_proc.stdin is None:
       raise RuntimeError("failed to open ffmpeg stdin")
     log.debug("buffer_engine: ffmpeg process started pid=%s", ffmpeg_proc.pid)
+    if verbose and ffmpeg_proc.stderr is not None:
+      threading.Thread(
+        target=_forward_stderr, args=(ffmpeg_proc.stderr,), name="clippiti-ffmpeg-stderr", daemon=True
+      ).start()
 
     stream_pump = StreamPump(stream_fd, ffmpeg_proc.stdin, prebuffer=prebuffer, reopen=reopen)
     stream_pump.start()
@@ -180,9 +184,6 @@ def start_single_session_pipeline(
       except Exception:
         pass
     raise
-  finally:
-    if ffmpeg_stderr_fp is not None:
-      ffmpeg_stderr_fp.close()
 
   runtime = SessionRuntime(
     url=url,
@@ -198,7 +199,6 @@ def start_single_session_pipeline(
     status="loading",
     stream_pump=stream_pump,
     ffmpeg_proc=ffmpeg_proc,
-    ffmpeg_stderr_path=ffmpeg_stderr_path,
   )
 
   deadline = time.monotonic() + max(1, startup_timeout_s)

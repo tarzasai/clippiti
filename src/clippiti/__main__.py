@@ -55,6 +55,9 @@ def configure_logging(verbose: bool) -> logging.Logger:
     force=True,
   )
   logging.getLogger("wakepy").setLevel(logging.WARNING)
+  # Streamlink pins its own logger to WARNING; verbose runs want its per-segment
+  # debug output to diagnose stalls in the separate audio/video playlists.
+  logging.getLogger("streamlink").setLevel(logging.DEBUG if verbose else logging.WARNING)
   logger = logging.getLogger("clippiti")
   logger.setLevel(level)
   return logger
@@ -305,8 +308,6 @@ def main(argv: list[str] | None = None) -> int:
     log.info("status: %s", runtime.status)
     log.info("playlist: %s (quality: %s)", runtime.playlist_path, runtime.desired_quality)
     log.debug("buffer_seconds: %s", runtime.buffer_seconds)
-    if runtime.ffmpeg_stderr_path is not None:
-      log.debug("ffmpeg_stderr: %s", runtime.ffmpeg_stderr_path)
     window.set_runtime(runtime)
     window.set_media_source(str(runtime.playlist_path))
 

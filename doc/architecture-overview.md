@@ -63,4 +63,4 @@ C4Context
 - Session directory: `<workdir>/sessions/<session_id>/`
 - Live playlist: `<session_dir>/live.m3u8`
 - HLS segments: `<session_dir>/seg_*.ts`
-- Optional stderr logs per process when debug logging is enabled.
+- Optional stderr logs for remux/export processes when debug logging is enabled (the buffer ffmpeg's warnings are forwarded to the main log instead).
