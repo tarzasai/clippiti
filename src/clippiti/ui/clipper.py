@@ -500,6 +500,10 @@ class ClipWorkflow(QObject):
     finally:
       if restore_mute_on_exit:
         self.mute_requested.emit(False)
+      if dialog is not None:
+        # The dialog is parented to the main window, so without this every clip
+        # leaves a hidden dialog (and its preview player) alive.
+        dialog.deleteLater()
 
   def refresh_clip_previews(self, dialog: ClipRangeDialog, stage: ClipBufferStage) -> None:
     start_seconds, end_seconds = dialog.selected_range()
