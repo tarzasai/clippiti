@@ -27,6 +27,7 @@ from ..services.recording import AsyncRecordingService, RecordingConfig
 from ..services.remuxer import FfmpegJobResult, RemuxQueueService
 from ..services.snapshot import SnapshotConfig, SnapshotService
 from ..services.buffer import SessionRuntime
+from ..services.avsync import AvDriftMonitor
 from ..app_context import AppContext
 
 log = logging.getLogger("clippiti")
@@ -169,6 +170,9 @@ class MainWindow(QMainWindow):
     self._pipeline_watch_timer.setSingleShot(False)
     self._pipeline_watch_timer.setInterval(1000)
     self._pipeline_watch_timer.timeout.connect(self._check_pipeline_health)
+    self._pipeline_watch_timer.timeout.connect(self._check_av_drift)
+    self._av_drift = AvDriftMonitor()
+    self._av_samples = 0
 
     self._apply_runtime_config(self._config, persist=False)
 
@@ -254,6 +258,24 @@ class MainWindow(QMainWindow):
     )
     self.osd.show_message("Stream offline", "Pipeline terminated; closing...", persistent=True)
     QTimer.singleShot(900, self.close)
+
+  def _check_av_drift(self) -> None:
+    if self._shutting_down or self._ctx.runtime is None:
+      return
+    offset = self.video.av_offset()
+    event = self._av_drift.update(offset)
+    pump = getattr(self._ctx.runtime, "stream_pump", None)
+    reconnects = getattr(pump, "reconnect_count", None)
+    if event == "drift":
+      log.warning(
+        "av-sync: audio is %.2fs %s video (stream reconnects=%s)",
+        abs(offset), "behind" if offset < 0 else "ahead of", reconnects,
+      )
+    elif event == "recovered":
+      log.info("av-sync: back in sync (%+.3fs)", offset)
+    self._av_samples += 1
+    if self._av_samples % 10 == 0 and log.isEnabledFor(logging.DEBUG):
+      log.debug("av-sync: offset=%s stream reconnects=%s", f"{offset:+.3f}s" if offset is not None else "n/a", reconnects)
 
   def _update_reconnect_osd(self, reconnecting: bool) -> None:
     if reconnecting == self._reconnect_osd_shown:

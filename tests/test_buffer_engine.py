@@ -86,7 +86,6 @@ def _runtime(tmp_path: Path) -> SessionRuntime:
 
 def _install_pipeline_fakes(monkeypatch, *, write_playlist: bool, pump: _FakePump):
   """Patch open_stream, StreamPump and ffmpeg Popen for pipeline tests."""
-  monkeypatch.setattr(be, "_stderr_log_path", lambda *a, **k: None)
   monkeypatch.setattr(be, "open_stream", lambda stream, **k: (object(), b"prebuffer"))
   monkeypatch.setattr(be, "StreamPump", lambda *a, **k: pump)
 
@@ -196,12 +195,45 @@ def test_child_process_kwargs_non_posix(monkeypatch) -> None:
   assert kwargs == {"text": False}
 
 
-def test_stderr_target_file(tmp_path: Path) -> None:
-  stderr_path = tmp_path / "x.log"
-  target, fp = be._stderr_target(stderr_path)
-  assert fp is not None
-  fp.close()
-  assert target is fp
+def test_start_pipeline_verbose_forwards_segmenter_warnings(tmp_path: Path, monkeypatch, caplog) -> None:
+  import io
+  import logging
+  import time
+
+  meta = StreamMetadata(plugin="x", author="a", category="c", title="t")
+  pump = _FakePump(poll_values=[None])
+  monkeypatch.setattr(be, "open_stream", lambda stream, **k: (object(), b"prebuffer"))
+  monkeypatch.setattr(be, "StreamPump", lambda *a, **k: pump)
+  popen_calls = []
+
+  def fake_popen(cmd, **kwargs):
+    popen_calls.append((cmd, kwargs))
+    Path(cmd[-1]).write_text("#EXTM3U\n", encoding="utf-8")
+    proc = _FakeFfmpeg()
+    proc.stderr = io.BytesIO(b"[mpegts @ 0x1] Non-monotonic DTS in output stream 0:1\n")
+    return proc
+
+  monkeypatch.setattr(be.subprocess, "Popen", fake_popen)
+  caplog.set_level(logging.DEBUG, logger="clippiti")
+
+  be.start_single_session_pipeline(
+    workdir=tmp_path,
+    ffmpeg_path="ffmpeg",
+    url="https://x",
+    quality="best",
+    stream=object(),
+    segment_seconds=5,
+    window_segments=12,
+    metadata=meta,
+  )
+
+  cmd, kwargs = popen_calls[0]
+  assert cmd[cmd.index("-loglevel") + 1] == "warning"
+  assert kwargs["stderr"] is be.subprocess.PIPE
+  deadline = time.monotonic() + 2
+  while "Non-monotonic DTS" not in caplog.text and time.monotonic() < deadline:
+    time.sleep(0.01)
+  assert "ffmpeg segmenter: [mpegts @ 0x1] Non-monotonic DTS" in caplog.text
 
 
 def test_start_pipeline_stream_ends_early(tmp_path: Path, monkeypatch) -> None:
@@ -230,7 +262,6 @@ def test_start_pipeline_stream_ends_early(tmp_path: Path, monkeypatch) -> None:
 def test_start_pipeline_ffmpeg_exits_early(tmp_path: Path, monkeypatch) -> None:
   meta = StreamMetadata(plugin="x", author="a", category="c", title="t")
   pump = _FakePump(poll_values=[None, None, None])
-  monkeypatch.setattr(be, "_stderr_log_path", lambda *a, **k: None)
   monkeypatch.setattr(be, "open_stream", lambda stream, **k: (object(), b"prebuffer"))
   monkeypatch.setattr(be, "StreamPump", lambda *a, **k: pump)
   monkeypatch.setattr(be.time, "sleep", lambda *_: None)

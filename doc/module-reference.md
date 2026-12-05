@@ -42,6 +42,8 @@
   - the single shared queued ffmpeg process executor and completion signaling (used by clip export and recording remux).
 - `src/clippiti/services/favicons.py`
   - Qt-free favicon fetch-and-cache for the stream's site icon.
+- `src/clippiti/services/avsync.py`
+  - `AvDriftMonitor`: turns the live player's per-second audio/video offset samples into drift/recovery events; the main window logs them.
 
 ## UI Layer
 
