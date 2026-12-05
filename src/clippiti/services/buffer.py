@@ -8,6 +8,7 @@ from signal import SIGTERM
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import ctypes
@@ -103,9 +104,14 @@ def start_single_session_pipeline(
   segment_seconds = max(1, int(segment_seconds))
   window_segments = max(2, int(window_segments))
 
-  session_id = time.strftime("%Y%m%d_%H%M%S")
-  segment_dir = workdir / "sessions" / session_id
-  segment_dir.mkdir(parents=True, exist_ok=True)
+  # Each instance needs its own dir: concurrent Clippiti processes started in
+  # the same second would otherwise share segments and delete each other's.
+  sessions_root = workdir / "sessions"
+  sessions_root.mkdir(parents=True, exist_ok=True)
+  segment_dir = Path(
+    tempfile.mkdtemp(prefix=f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}_", dir=sessions_root)
+  )
+  session_id = segment_dir.name
   (segment_dir / "owner.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
   playlist_path = segment_dir / "live.m3u8"
   verbose = log.isEnabledFor(logging.DEBUG)
