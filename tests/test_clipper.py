@@ -259,3 +259,31 @@ def test_cleanup_removes_stage_dir(tmp_path: Path) -> None:
   )
   service.cleanup(stage)
   assert not stage_dir.exists()
+
+
+def test_clip_dialog_is_deleted_after_the_flow(qtbot, tmp_path: Path) -> None:
+  from types import SimpleNamespace
+  from unittest.mock import MagicMock
+
+  from PyQt6.QtCore import QEvent
+  from PyQt6.QtWidgets import QApplication, QWidget
+
+  from clippiti.ui import clipper as clipper_ui
+
+  parent = QWidget()
+  qtbot.addWidget(parent)
+  service = MagicMock()
+  service.prepare_stage.return_value = SimpleNamespace(total_seconds=30.0, preview_path=tmp_path / "missing.ts")
+  service.preview_frames.return_value = (None, None)
+  ctx = SimpleNamespace(clip_service=service, clip_cfg=SimpleNamespace(default_duration=10), muted=True)
+  workflow = clipper_ui.ClipWorkflow(ctx)
+  workflow._run_task = lambda _parent, task: task()
+  original_exec = clipper_ui.ClipRangeDialog.exec
+  clipper_ui.ClipRangeDialog.exec = lambda self: self.DialogCode.Rejected
+  try:
+    workflow.run_clip_dialog(SimpleNamespace(), parent)
+  finally:
+    clipper_ui.ClipRangeDialog.exec = original_exec
+  QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+  assert parent.findChildren(clipper_ui.ClipRangeDialog) == []
