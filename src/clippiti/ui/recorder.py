@@ -1,7 +1,7 @@
 """Recording lifecycle orchestration: start, stop, and post-stop remux.
 
 Mirrors ClipWorkflow: a QObject controller that takes the AppContext and emits
-UI-intent signals (OSD messages, recording-state changes) that MainWindow
+UI-intent signals (OSD messages, saved files, recording-state changes) that MainWindow
 subscribes to, keeping widget access out of the workflow.
 """
 
@@ -23,6 +23,7 @@ class RecordingWorkflow(QObject):
   # MainWindow (which owns the OSD + toolbar) subscribes to these.
   message_requested = pyqtSignal(str, object, bool)  # title, detail, persistent
   recording_state_changed = pyqtSignal(bool)         # True=started, False=stopped
+  file_saved = pyqtSignal(str, object)               # kind ("recording"), output Path
 
   def __init__(self, ctx: AppContext, parent: QObject | None = None) -> None:
     super().__init__(parent)
@@ -143,7 +144,7 @@ class RecordingWorkflow(QObject):
       return
 
     log.info("recording: stopped output=%s remuxed=%s", ts_path, False)
-    self.message_requested.emit("Recording stopped", f"Saved: {ts_path.name}", False)
+    self.file_saved.emit("recording", ts_path)
 
   @pyqtSlot(object)
   def _on_stop_failed(self, exc_obj: object) -> None:
@@ -163,11 +164,8 @@ class RecordingWorkflow(QObject):
 
     if result.success:
       target = result.job.target_path
-      container = target.suffix.lstrip(".").lower() or "file"
       log.info("recording: stopped output=%s remuxed=%s", target, True)
-      self.message_requested.emit(
-        "Recording stopped", f"Saved: {target.name} (remuxed to {container})", False
-      )
+      self.file_saved.emit("recording", target)
       return
 
     if result.job.stderr_path is not None:
@@ -179,6 +177,4 @@ class RecordingWorkflow(QObject):
     else:
       log.warning("recording: remux failed code=%s", result.exit_code)
     log.info("recording: stopped output=%s remuxed=%s", result.job.source_path, False)
-    self.message_requested.emit(
-      "Recording stopped", f"Saved: {result.job.source_path.name}", False
-    )
+    self.file_saved.emit("recording", result.job.source_path)

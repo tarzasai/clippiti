@@ -1,11 +1,10 @@
 """Centered on-screen display overlay for transient player feedback."""
 
 import logging
-from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QTimer, Qt
 from PyQt6.QtGui import QPixmap
-from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget, QSizePolicy
+from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget, QSizePolicy
 
 log = logging.getLogger("clippiti")
 
@@ -13,22 +12,22 @@ log = logging.getLogger("clippiti")
 class OsdOverlay(QFrame):
   TITLE_FONT_SIZE = 24
   DETAIL_FONT_SIZE = 22
-  SNAPSHOT_PATH_FONT_SIZE = 20
   MAX_PARENT_WIDTH_RATIO = 0.60
   MAX_PARENT_HEIGHT_RATIO = 0.80
-  SNAPSHOT_BAND_HEIGHT_RATIO = 0.25
-  SNAPSHOT_BAND_WIDTH_RATIO = 1.00
+  SNAPSHOT_HEIGHT_RATIO = 0.25
+  SNAPSHOT_WIDTH_RATIO = 0.40
   SNAPSHOT_MIN_HEIGHT = 110
+  SNAPSHOT_PADDING = 8
   PANEL_PADDING = 20
   MESSAGE_LAYOUT_SPACING = 6
   SNAPSHOT_LAYOUT_SPACING = 0
-  SNAPSHOT_CONTENT_GAP = 14
 
   def __init__(self, parent: QWidget) -> None:
     super().__init__(parent)
     self._persistent = False
     self._panel_width_override: int | None = None
     self._mode = "message"
+    self._snapshot_pixmap = QPixmap()
 
     self.setObjectName("osd-overlay")
     self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -54,30 +53,11 @@ class OsdOverlay(QFrame):
     self._detail.setFont(detail_font)
     self._detail.hide()
 
-    self._snapshot_row = QWidget(self)
-    self._snapshot_row.setObjectName("osd-snapshot-row")
-    self._snapshot_row.hide()
-
-    self._snapshot_thumb = QLabel(self._snapshot_row)
+    self._snapshot_thumb = QLabel(self)
     self._snapshot_thumb.setObjectName("osd-snapshot-thumb")
     self._snapshot_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
     self._snapshot_thumb.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-    self._snapshot_path = QLabel(self._snapshot_row)
-    self._snapshot_path.setObjectName("osd-snapshot-path")
-    self._snapshot_path.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-    self._snapshot_path.setWordWrap(True)
-    self._snapshot_path.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-    snapshot_font = self._snapshot_path.font()
-    snapshot_font.setPixelSize(self.SNAPSHOT_PATH_FONT_SIZE)
-    snapshot_font.setWeight(500)
-    self._snapshot_path.setFont(snapshot_font)
-
-    self._snapshot_layout = QHBoxLayout(self._snapshot_row)
-    self._snapshot_layout.setContentsMargins(0, 0, 0, 0)
-    self._snapshot_layout.setSpacing(self.SNAPSHOT_CONTENT_GAP)
-    self._snapshot_layout.addWidget(self._snapshot_thumb)
-    self._snapshot_layout.addWidget(self._snapshot_path, 1)
+    self._snapshot_thumb.hide()
 
     self._layout = QVBoxLayout(self)
     self._layout.setContentsMargins(
@@ -89,7 +69,7 @@ class OsdOverlay(QFrame):
     self._layout.setSpacing(self.MESSAGE_LAYOUT_SPACING)
     self._layout.addWidget(self._title)
     self._layout.addWidget(self._detail)
-    self._layout.addWidget(self._snapshot_row)
+    self._layout.addWidget(self._snapshot_thumb)
 
     self.setStyleSheet(
       """
@@ -119,6 +99,7 @@ class OsdOverlay(QFrame):
     if obj is self.parentWidget() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
       if self.isVisible():
         if self._mode == "snapshot":
+          self._apply_snapshot_thumbnail()
           self._apply_snapshot_panel_size()
         else:
           self._apply_measured_panel_size()
@@ -142,14 +123,12 @@ class OsdOverlay(QFrame):
       self.PANEL_PADDING,
     )
     self._layout.setSpacing(self.MESSAGE_LAYOUT_SPACING)
-    self._snapshot_layout.setContentsMargins(0, 0, 0, 0)
-    self._snapshot_layout.setSpacing(self.SNAPSHOT_CONTENT_GAP)
     self._title.show()
     if detail:
       self._detail.show()
     else:
       self._detail.hide()
-    self._snapshot_row.hide()
+    self._snapshot_thumb.hide()
     self._title.setText(title)
 
     if detail:
@@ -170,17 +149,16 @@ class OsdOverlay(QFrame):
   def show_snapshot_preview(self, image_path: str, *, timeout_ms: int = 2000) -> None:
     self._persistent = False
     self._mode = "snapshot"
-    self._layout.setContentsMargins(0, 0, 0, 0)
+    padding = self.SNAPSHOT_PADDING
+    self._layout.setContentsMargins(padding, padding, padding, padding)
     self._layout.setSpacing(self.SNAPSHOT_LAYOUT_SPACING)
-    self._snapshot_layout.setContentsMargins(0, 0, 0, 0)
-    self._snapshot_layout.setSpacing(self.SNAPSHOT_CONTENT_GAP)
     self._title.hide()
     self._detail.hide()
-    self._snapshot_row.show()
-    self._snapshot_path.setText(f"Snapshot saved:\n{Path(image_path)}")
+    self._snapshot_thumb.show()
+    self._snapshot_pixmap = QPixmap(image_path)
 
+    self._apply_snapshot_thumbnail()
     self._apply_snapshot_panel_size()
-    self._apply_snapshot_thumbnail(image_path)
     self._reposition()
     self.raise_()
     self.show()
@@ -241,32 +219,28 @@ class OsdOverlay(QFrame):
     )
 
   def _apply_snapshot_panel_size(self) -> None:
+    thumb = self._snapshot_thumb.size()
+    padding = 2 * self.SNAPSHOT_PADDING
+    self.setMinimumSize(0, 0)
+    self.setMaximumSize(5000, 5000)
+    self.setFixedSize(thumb.width() + padding, thumb.height() + padding)
+
+  def _apply_snapshot_thumbnail(self) -> None:
     parent = self.parentWidget()
-    if parent is None:
-      return
+    parent_width = parent.width() if parent is not None else 0
+    parent_height = parent.height() if parent is not None else 0
+    max_height = max(self.SNAPSHOT_MIN_HEIGHT, int(parent_height * self.SNAPSHOT_HEIGHT_RATIO))
+    max_width = max(self.SNAPSHOT_MIN_HEIGHT, int(parent_width * self.SNAPSHOT_WIDTH_RATIO))
 
-    target_width = max(280, int(parent.width() * self.SNAPSHOT_BAND_WIDTH_RATIO))
-    target_height = max(self.SNAPSHOT_MIN_HEIGHT, int(parent.height() * self.SNAPSHOT_BAND_HEIGHT_RATIO))
-
-    self.setMinimumSize(target_width, target_height)
-    self.setMaximumSize(target_width, target_height)
-    self.adjustSize()
-
-  def _apply_snapshot_thumbnail(self, image_path: str) -> None:
-    panel_height = max(self.height(), self.SNAPSHOT_MIN_HEIGHT)
-    thumb_target = max(72, panel_height)
-    max_thumb_width = max(72, int(self.width() * 0.28))
-
-    pixmap = QPixmap(image_path)
-    if pixmap.isNull():
+    if self._snapshot_pixmap.isNull():
       self._snapshot_thumb.setPixmap(QPixmap())
       self._snapshot_thumb.setText("n/a")
-      self._snapshot_thumb.setFixedSize(thumb_target, thumb_target)
+      self._snapshot_thumb.setFixedSize(max_height, max_height)
       return
 
-    scaled = pixmap.scaled(
-      max_thumb_width,
-      thumb_target,
+    scaled = self._snapshot_pixmap.scaled(
+      max_width,
+      max_height,
       Qt.AspectRatioMode.KeepAspectRatio,
       Qt.TransformationMode.SmoothTransformation,
     )

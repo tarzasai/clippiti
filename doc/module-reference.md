@@ -60,7 +60,9 @@
 - `src/clippiti/ui/settings.py`
   - runtime-editable settings dialog.
 - `src/clippiti/ui/osd.py`
-  - on-screen status overlay.
+  - on-screen status overlay and snapshot thumbnail preview.
+- `src/clippiti/ui/notifier.py`
+  - `Notifier`: desktop notifications for saved snapshots/clips/recordings via `desktop-notifier`, driven on a dedicated asyncio loop thread so the **Open folder** action works. Snapshot notifications are debounced and coalesced (e.g. "3 snapshots saved").
 
 ## Dependency Direction
 

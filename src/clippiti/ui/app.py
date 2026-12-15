@@ -18,6 +18,7 @@ from .clipper import ClipWorkflow
 from .toolbar import ControlStrip
 from .recorder import RecordingWorkflow
 from ..services.favicons import get_favicon
+from .notifier import Notifier
 from .osd import OsdOverlay
 from .settings import SettingsDialog
 from .video import VideoSurface
@@ -93,6 +94,7 @@ _HELP_TEXT = (
   "<tr><td align='center' style='padding-right: 20px;'>P</td><td>Pin / Unpin toolbar</td></tr>"
   "<tr><td align='center' style='padding-right: 20px;'>T</td><td>Next toolbar position (Shift+T to go back)</td></tr>"
   "<tr><td align='center' style='padding-right: 20px;'>K</td><td>Settings</td></tr>"
+  "<tr><td align='center' style='padding-right: 20px;'>Q</td><td>Quit</td></tr>"
   "<tr><td align='center' style='padding-right: 20px;'>+/-</td><td>Volume up / down (also PgUp/PgDn or mouse wheel)</td></tr>"
   "</table>"
 )
@@ -146,6 +148,7 @@ class MainWindow(QMainWindow):
     self._reconnect_osd_shown = False
 
     self.osd = OsdOverlay(self.video)
+    self.notifier = Notifier(icon_path=ICON_PATH, parent=self)
     if not media_source:
       self.osd.show_message("Starting\u2026", persistent=True)
 
@@ -159,6 +162,7 @@ class MainWindow(QMainWindow):
 
     self._recording_workflow = RecordingWorkflow(self._ctx, parent=self)
     self._recording_workflow.message_requested.connect(self._show_osd_message)
+    self._recording_workflow.file_saved.connect(self._on_file_saved)
     self._recording_workflow.recording_state_changed.connect(self.strip.set_recording)
 
     self._reposition_timer = QTimer(self)
@@ -196,6 +200,7 @@ class MainWindow(QMainWindow):
     self._ctx.recording.shutdown()
     self.strip.shutdown()
     self.video.shutdown()
+    self.notifier.shutdown()
     if self._favicon_thread is not None and self._favicon_thread.isRunning():
       self._favicon_thread.quit()
       self._favicon_thread.wait(1000)
@@ -323,6 +328,15 @@ class MainWindow(QMainWindow):
   def _clear_osd_message(self) -> None:
     self.osd.clear_message()
 
+  @pyqtSlot(str, object)
+  def _on_file_saved(self, kind: str, path_obj: object) -> None:
+    path = Path(str(path_obj))
+    # Drop the persistent "Exporting..."/"Remuxing..." progress message.
+    self.osd.clear_message()
+    if not self.notifier.notify_saved(kind, path):
+      title = "Clip saved" if kind == "clip" else "Recording saved"
+      self.osd.show_message(title, path.name)
+
   def _set_player_muted(self, muted: bool) -> None:
     self.video.muted = muted
     self._apply_audio_state()
@@ -334,6 +348,7 @@ class MainWindow(QMainWindow):
     self._clip_workflow = ClipWorkflow(self._ctx, parent=self)
     self._clip_workflow.message_requested.connect(self._show_osd_message)
     self._clip_workflow.message_cleared.connect(self._clear_osd_message)
+    self._clip_workflow.file_saved.connect(self._on_file_saved)
     self._clip_workflow.mute_requested.connect(self._set_player_muted)
 
   def _mute_action(self) -> None:
@@ -351,6 +366,7 @@ class MainWindow(QMainWindow):
   @pyqtSlot(str)
   def _on_snapshot_ready(self, target_path: str) -> None:
     self.osd.show_snapshot_preview(target_path, timeout_ms=2000)
+    self.notifier.notify_saved("snapshot", Path(target_path), debounce=True)
 
   @pyqtSlot(str)
   def _on_snapshot_failed(self, error: str) -> None:
@@ -553,6 +569,11 @@ class MainWindow(QMainWindow):
       else:
         self.osd.show_message("keyboard shortcuts", _HELP_TEXT, persistent=True)
       event.accept()
+      return
+
+    if key == Qt.Key.Key_Q:
+      event.accept()
+      self.close()
       return
 
     if key == Qt.Key.Key_K:

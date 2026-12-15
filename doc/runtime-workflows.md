@@ -38,7 +38,7 @@ sequenceDiagram
     Clip-->>UI: ffmpeg job
     UI->>Queue: enqueue(job)
     Queue-->>UI: job_finished(success/failure)
-    UI->>User: OSD status
+    UI->>User: desktop notification (success) / OSD (failure)
 ```
 
 ## 3. Recording and Optional Remux
@@ -58,6 +58,7 @@ sequenceDiagram
     Rec-->>UI: stopped ts path
     UI->>Queue: enqueue remux job (optional)
     Queue-->>UI: job_finished(success/failure)
+    UI->>User: desktop notification
 ```
 
 Rotation is blocked while recording. If the view was rotated before recording started, the stop step forces a lossless remux that carries the rotation flag: to mp4 when auto-remux is enabled, otherwise to mkv. Without rotation and with auto-remux disabled the raw `.ts` is kept.
@@ -77,6 +78,7 @@ sequenceDiagram
     MPV-->>Snap: on_done(success/failure)
     Snap->>Snap: rotate temp to match viewer (Pillow), move to output
     Snap-->>UI: snapshot_ready / snapshot_failed
+    UI->>User: OSD thumbnail + debounced desktop notification
 ```
 
 mpv's software screenshot (`screenshot-sw`) keeps correct colors under the libmpv render VO but ignores `video-rotate`, so the saved frame is rotated afterwards to match what the viewer sees. The command is async because a synchronous screenshot deadlocks the render API.

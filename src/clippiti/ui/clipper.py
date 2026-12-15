@@ -392,6 +392,7 @@ class ClipWorkflow(QObject):
   # MainWindow (which owns the OSD widget) subscribes and renders them.
   message_requested = pyqtSignal(str, object, bool)  # title, detail, persistent
   message_cleared = pyqtSignal()
+  file_saved = pyqtSignal(str, object)  # kind ("clip"), output Path
   # Emitted to mute/unmute the live player during the clip preview; MainWindow
   # applies it (and refreshes the toolbar audio state).
   mute_requested = pyqtSignal(bool)
@@ -558,7 +559,7 @@ class ClipWorkflow(QObject):
 
     if result.success:
       log.info("clip: exported output=%s", result.job.target_path)
-      self.message_requested.emit("Clip saved", result.job.target_path.name, False)
+      self.file_saved.emit("clip", result.job.target_path)
       return
 
     if result.job.stderr_path is not None:

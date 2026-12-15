@@ -43,6 +43,9 @@ PYTHONPATH=src ./.venv/bin/python -m pytest -q
   - invalid mpv option override
 - Rotated recording or clip plays un-rotated in some players:
   - A rotation is saved as a lossless display-rotation flag. With `auto_remux_to_mp4` disabled, a rotated recording or clip is written as `.mkv`, whose rotation flag is ignored by some players (notably VLC), while mpv and thumbnailers honor it. Enable `auto_remux_to_mp4` (in the `recording` or `clip` config section) to get a `.mp4`, whose rotation flag is honored everywhere. See "Output Formats" in the configuration doc.
+- No desktop notification after saving a snapshot, clip, or recording:
+  - `desktop-notifier` backend unavailable (e.g. no notification daemon on DBus); Clippiti falls back to an OSD message for clips and recordings
+  - Snapshot notifications are debounced: several snapshots taken in quick succession produce a single "N snapshots saved" notification
 
 ## Logging Tips
 

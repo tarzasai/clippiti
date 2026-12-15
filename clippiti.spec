@@ -19,7 +19,7 @@ hiddenimports = (
   + collect_submodules("streamlink_cli")
 )
 
-for pkg in ("streamlink", "streamlink_cli", "wakepy"):
+for pkg in ("streamlink", "streamlink_cli", "wakepy", "desktop_notifier"):
   pkg_datas, pkg_binaries, pkg_hidden = collect_all(pkg)
   datas += pkg_datas
   binaries += pkg_binaries
