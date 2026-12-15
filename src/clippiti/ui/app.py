@@ -333,7 +333,7 @@ class MainWindow(QMainWindow):
     path = Path(str(path_obj))
     # Drop the persistent "Exporting..."/"Remuxing..." progress message.
     self.osd.clear_message()
-    if not self.notifier.notify_saved(kind, path):
+    if not (self._notify_enabled(kind) and self.notifier.notify_saved(kind, path)):
       title = "Clip saved" if kind == "clip" else "Recording saved"
       self.osd.show_message(title, path.name)
 
@@ -366,7 +366,12 @@ class MainWindow(QMainWindow):
   @pyqtSlot(str)
   def _on_snapshot_ready(self, target_path: str) -> None:
     self.osd.show_snapshot_preview(target_path, timeout_ms=2000)
-    self.notifier.notify_saved("snapshot", Path(target_path), debounce=True)
+    if self._notify_enabled("snapshot"):
+      self.notifier.notify_saved("snapshot", Path(target_path), debounce=True)
+
+  def _notify_enabled(self, kind: str) -> bool:
+    section = self._config.get(kind)
+    return bool(section.get("notify", True)) if isinstance(section, dict) else True
 
   @pyqtSlot(str)
   def _on_snapshot_failed(self, error: str) -> None:

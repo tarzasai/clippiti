@@ -3,7 +3,7 @@
 import logging
 
 from PyQt6.QtCore import QEvent, QTimer, Qt
-from PyQt6.QtGui import QPixmap
+from PyQt6.QtGui import QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget, QSizePolicy
 
 log = logging.getLogger("clippiti")
@@ -18,6 +18,7 @@ class OsdOverlay(QFrame):
   SNAPSHOT_WIDTH_RATIO = 0.40
   SNAPSHOT_MIN_HEIGHT = 110
   SNAPSHOT_PADDING = 8
+  PANEL_RADIUS = 18
   PANEL_PADDING = 20
   MESSAGE_LAYOUT_SPACING = 6
   SNAPSHOT_LAYOUT_SPACING = 0
@@ -76,17 +77,12 @@ class OsdOverlay(QFrame):
       QFrame#osd-overlay {
         background-color: rgba(12, 12, 16, 185);
         border: 1px solid rgba(255, 255, 255, 38);
-        border-radius: 18px;
+        border-radius: %dpx;
       }
       QFrame#osd-overlay QLabel {
         color: rgb(245, 247, 250);
       }
-      QLabel#osd-snapshot-thumb {
-        background-color: rgba(255, 255, 255, 20);
-        border: 1px solid rgba(255, 255, 255, 50);
-        border-radius: 8px;
-      }
-      """
+      """ % self.PANEL_RADIUS
     )
 
     self._hide_timer = QTimer(self)
@@ -245,5 +241,20 @@ class OsdOverlay(QFrame):
       Qt.TransformationMode.SmoothTransformation,
     )
     self._snapshot_thumb.setText("")
-    self._snapshot_thumb.setPixmap(scaled)
+    self._snapshot_thumb.setPixmap(self._rounded(scaled, self.PANEL_RADIUS - self.SNAPSHOT_PADDING))
     self._snapshot_thumb.setFixedSize(scaled.size())
+
+  @staticmethod
+  def _rounded(pixmap: QPixmap, radius: int) -> QPixmap:
+    # Stylesheet border-radius does not clip a QLabel's pixmap, so round the image itself.
+    rounded = QPixmap(pixmap.size())
+    rounded.setDevicePixelRatio(pixmap.devicePixelRatio())
+    rounded.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(rounded)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(0, 0, pixmap.width(), pixmap.height(), radius, radius)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, pixmap)
+    painter.end()
+    return rounded

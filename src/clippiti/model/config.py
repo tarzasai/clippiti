@@ -32,15 +32,18 @@ DEFAULT_CONFIG: dict[str, object] = {
     "default_duration": 10,
     "filename_format": "{author}.{timestamp}",
     "auto_remux_to_mp4": True,
+    "notify": True,
   },
   "snapshot": {
     "dir": "~/Pictures/Clippiti/snapshots",
     "filename_format": "{author}.{timestamp}",
+    "notify": True,
   },
   "recording": {
     "dir": "~/Videos/Clippiti/recordings",
     "filename_format": "{author}.{timestamp}",
     "auto_remux_to_mp4": False,
+    "notify": True,
   },
   "streamlink": {
     "default_args": "",

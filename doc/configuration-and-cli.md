@@ -52,11 +52,12 @@ Default workdir:
 - `streamlink`
   - `default_args` (string of Streamlink options, merged before any `--` passthrough args)
 - `clip`
-  - `dir`, `default_duration`, `filename_format`, `auto_remux_to_mp4`
+  - `dir`, `default_duration`, `filename_format`, `auto_remux_to_mp4`, `notify`
 - `recording`
-  - `dir`, `filename_format`, `auto_remux_to_mp4`
+  - `dir`, `filename_format`, `auto_remux_to_mp4`, `notify`
 - `snapshot`
-  - `dir`, `filename_format`
+  - `dir`, `filename_format`, `notify`
+- `notify` (default `true`) shows a desktop notification with an "Open folder" action when a file is saved. When disabled, clips and recordings report the saved file on the OSD instead, and snapshots show only the OSD thumbnail.
 
 ## Output Formats
 
