@@ -13,7 +13,7 @@ permissions:
 
 env:
   # Pinned native binaries fetched on the runners (not committed, not local).
-  FFMPEG_LINUX_URL: https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
+  FFMPEG_LINUX_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz
   FFMPEG_WINDOWS_URL: https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip
   # libmpv for Windows: shinchiro mpv-dev build, pinned by tag + sha256.
   # shinchiro prunes old releases; if this 404s, re-pin to a current one.
@@ -42,8 +42,9 @@ jobs:
         run: |
           mkdir -p native
           curl -fL "${FFMPEG_LINUX_URL}" -o ffmpeg.tar.xz
+          file ffmpeg.tar.xz | grep -q "XZ compressed" || { echo "ffmpeg download is not an xz archive"; head -c 500 ffmpeg.tar.xz; exit 1; }
           tar -xf ffmpeg.tar.xz
-          cp ffmpeg-*-amd64-static/ffmpeg native/ffmpeg
+          cp ffmpeg-*-linux64-gpl-*/bin/ffmpeg native/ffmpeg
           chmod +x native/ffmpeg
           echo "CLIPPITI_FFMPEG=$PWD/native/ffmpeg" >> "$GITHUB_ENV"
 
