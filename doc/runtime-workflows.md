@@ -44,7 +44,7 @@ sequenceDiagram
     UI->>User: OSD "Quality: <variant>" (or "Could not switch")
 ```
 
-The same ffmpeg process keeps running, so the buffer, playlist and player are not restarted; mpv picks up the resolution change in-band. The cut happens at an MPEG-TS packet boundary, right before an access unit delimiter of the old stream, so no truncated frame reaches the decoder. The streams resolved at startup are reused, so a switch skips the plugin lookup; only if the stored stream fails to open (e.g. an expired playlist URL) is the stream resolved again. If the new variant still cannot be opened, nothing changes. Reconnects always resolve again: they reopen the current variant, falling back to the CLI `<quality>` list if it disappeared.
+The same ffmpeg process keeps running, so the buffer, playlist and player are not restarted; mpv picks up the resolution change in-band. The cut happens at an MPEG-TS packet boundary, right before an access unit delimiter of the old stream, so no truncated frame reaches the decoder. The streams resolved at startup are reused, so a switch skips the plugin lookup; only if the stored stream fails to open (e.g. an expired playlist URL) is the stream resolved again. If the new variant still cannot be opened, nothing changes. Reconnects always resolve again: they reopen the current variant, falling back to the CLI `<quality>` list if it disappeared. The window title shows the current variant (`[twitch · 720p60]`) and follows switches and fallbacks.
 
 Clips taken from a buffer range spanning a switch contain both resolutions.
 

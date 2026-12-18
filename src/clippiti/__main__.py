@@ -266,7 +266,7 @@ def main(argv: list[str] | None = None) -> int:
       metadata.title,
     )
     # Update the window title/icon now; buffer startup below adds several seconds.
-    report_metadata(metadata)
+    report_metadata((metadata, resolved.variant))
 
     # Quality switches reuse the streams resolved above; reconnects resolve again
     # and fall back to the CLI quality list if the variant disappeared.
@@ -300,13 +300,9 @@ def main(argv: list[str] | None = None) -> int:
   def handle_startup_status(window: MainWindow, message: str) -> None:
     window.osd.show_message(message, persistent=True)
 
-  def handle_metadata_ready(window: MainWindow, metadata_obj: object) -> None:
-    metadata = metadata_obj
-    window_title = (
-      f"{metadata.author} - {metadata.title} - "
-      f"{metadata.category} [{metadata.plugin}] - clippiti"
-    )
-    window.set_window_title(window_title)
+  def handle_metadata_ready(window: MainWindow, payload: object) -> None:
+    metadata, quality = payload
+    window.set_stream_metadata(metadata, quality)
     window.set_stream_icon(args.url, metadata.plugin)
 
   def handle_runtime_ready(window: MainWindow, ready_runtime: SessionRuntime) -> None:

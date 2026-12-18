@@ -154,6 +154,8 @@ class MainWindow(QMainWindow):
     self.quality_picker = QualityPicker(self.video)
     self.quality_picker.selected.connect(self._on_quality_selected)
     self._quality_switch_target: str | None = None
+    self._stream_metadata: object | None = None
+    self._title_quality: str | None = None
     self.notifier = Notifier(icon_path=ICON_PATH, parent=self)
     if not media_source:
       self.osd.show_message("Starting\u2026", persistent=True)
@@ -181,6 +183,7 @@ class MainWindow(QMainWindow):
     self._pipeline_watch_timer.setInterval(1000)
     self._pipeline_watch_timer.timeout.connect(self._check_pipeline_health)
     self._pipeline_watch_timer.timeout.connect(self._check_av_drift)
+    self._pipeline_watch_timer.timeout.connect(self._sync_title)
     self._av_drift = AvDriftMonitor()
     self._av_samples = 0
 
@@ -233,6 +236,27 @@ class MainWindow(QMainWindow):
 
   def set_window_title(self, title: str) -> None:
     self.setWindowTitle(title)
+
+  def set_stream_metadata(self, metadata: object, quality: str | None = None) -> None:
+    self._stream_metadata = metadata
+    self._title_quality = quality
+    self._refresh_window_title()
+
+  def _refresh_window_title(self) -> None:
+    metadata = self._stream_metadata
+    if metadata is None:
+      return
+    platform = metadata.plugin
+    if self._title_quality:
+      platform = f"{platform} \N{MIDDLE DOT} {self._title_quality}"
+    self.setWindowTitle(f"{metadata.author} - {metadata.title} - {metadata.category} [{platform}] - clippiti")
+
+  def _sync_title(self) -> None:
+    # Follows quality switches and reconnects that fell back to another variant.
+    switcher = self._quality_switcher()
+    if switcher is not None and switcher.current != self._title_quality:
+      self._title_quality = switcher.current
+      self._refresh_window_title()
 
   def set_media_source(self, media_source: str) -> None:
     self.video.set_media_source(media_source)
@@ -475,6 +499,7 @@ class MainWindow(QMainWindow):
     if target is None or switcher is None or switcher.pending is not None:
       return
     self._quality_switch_target = None
+    self._sync_title()
     if switcher.last_error:
       self.osd.show_message("Quality", f"Could not switch to {target}")
     else:
