@@ -4,7 +4,7 @@
 
 `clippiti <url> <quality> [options] [-- <streamlink args>]`
 
-`<quality>` accepts a comma-separated fallback list (e.g. `720p,best`); each candidate is tried in order and the first available stream is used.
+`<quality>` accepts a comma-separated fallback list (e.g. `720p,best`); each candidate is tried in order and the first available stream is used. Since plugins name their variants inconsistently, a resolution without an exact match also matches any variant of the same height, highest frame rate first (e.g. `720p` picks `720p60`, `720p30` or `720p_alt`); other names must match exactly.
 
 Options:
 

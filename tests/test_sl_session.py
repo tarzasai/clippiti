@@ -630,3 +630,15 @@ def test_cached_opener_reconnect_always_resolves_with_fallback() -> None:
   assert asked == ["1080p60,best"]
   assert variant == "720p"
 
+
+def test_resolve_stream_matches_resolution_variants(monkeypatch) -> None:
+  _patch_parse(monkeypatch)
+  streams = {"720p30": object(), "720p60": object(), "480p_alt": object(), "best": object()}
+  session = _FakeSession(_FakePluginClass(_FakePlugin(streams, {})))
+
+  # No exact "720p": the same-height variant with the higher frame rate wins over "best".
+  assert ss.resolve_stream(session, "https://twitch.tv/x", "720p,best", []).quality == "720p60"
+  assert ss.resolve_stream(session, "https://twitch.tv/x", "720p30,best", []).quality == "720p30"
+  assert ss.resolve_stream(session, "https://twitch.tv/x", "480p", []).quality == "480p_alt"
+  # Unknown resolutions and non-resolution names still fall through to the next candidate.
+  assert ss.resolve_stream(session, "https://twitch.tv/x", "1080p,hd,best", []).quality == "best"

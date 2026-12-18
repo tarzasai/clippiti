@@ -139,6 +139,21 @@ def selectable_variants(streams: dict[str, Stream]) -> list[str]:
   return result
 
 
+def _match_quality(candidate: str, streams: dict[str, Stream], variants: list[str]) -> str | None:
+  """Stream name for a requested quality: an exact name, else a variant of the same resolution."""
+  if candidate in streams:
+    return candidate
+  wanted = _RESOLUTION_RE.fullmatch(candidate)
+  if wanted is None:
+    return None
+  # ``variants`` is sorted highest first, so higher frame rates win.
+  for name in variants:
+    match = _RESOLUTION_RE.match(name)
+    if match and match.group(1) == wanted.group(1):
+      log.info("streamlink: quality %r not offered; using %r", candidate, name)
+      return name
+  return None
+
 
 class NonInteractiveUserInputRequester(UserInputRequester):
   """Fail clearly instead of prompting. Clippiti has no interactive console."""
@@ -277,12 +292,15 @@ def resolve_stream(
     raise StreamOfflineError(f"no playable streams found on this URL: {url}")
 
   # Streamlink accepts a comma-separated priority list, e.g. "720p,best": each
-  # candidate is tried in order and the first available one is used.
+  # candidate is tried in order and the first available one is used. Since
+  # plugins name variants inconsistently, a resolution such as "720p" also
+  # matches "720p60" or "720p_alt" when there is no exact match.
   candidates = [part.strip().lower() for part in quality.split(",") if part.strip()]
   if not candidates:
     candidates = ["best"]
 
-  chosen = next((cand for cand in candidates if cand in streams), None)
+  variants = selectable_variants(streams)
+  chosen = next((match for cand in candidates if (match := _match_quality(cand, streams, variants))), None)
   if chosen is None:
     available = ", ".join(sorted(streams))
     raise RuntimeError(f"quality {quality!r} is not available. Available: {available}")
@@ -303,7 +321,6 @@ def resolve_stream(
     metadata.title,
   )
 
-  variants = selectable_variants(streams)
   variant = chosen if chosen in variants else next(
     (name for name in variants if streams[name] is streams[chosen]), chosen
   )
