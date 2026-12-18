@@ -5,15 +5,15 @@ Clippiti is a PyQt6 desktop app that opens live streams via Streamlink, keeps a 
 
 ## Features
 
-- Live stream playback via Streamlink + mpv
-- Rolling HLS buffer pipeline (Streamlink API -> ffmpeg)
-- Clip export from buffered timeline
-- Recording with optional auto-remux to MP4
-- On-the-fly stream quality switch
-- Floating controls, keyboard shortcuts, and OSD feedback
-- Desktop notifications for saved snapshots, clips, and recordings (with an "Open folder" action)
-- YAML config with runtime-editable settings dialog
-- CLI overrides for Streamlink and mpv options
+- 📺 Live stream playback via Streamlink + mpv
+- ⏪ Rolling HLS buffer pipeline (Streamlink API -> ffmpeg)
+- ✂️ Clip export from buffered timeline
+- ⏺️ Recording with optional auto-remux to MP4
+- 🎚️ On-the-fly stream quality switch
+- 🎛️ Floating controls, keyboard shortcuts, and OSD feedback
+- 🔔 Desktop notifications for snapshots, clips, and recordings
+- ⚙️ YAML config with runtime-editable settings dialog
+- 💻 CLI overrides for Streamlink and mpv options
 
 Supported OS: Linux, Windows, macOS
 
