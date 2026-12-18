@@ -27,7 +27,7 @@
 ## Services Layer
 
 - `src/clippiti/services/slsession.py`
-  - In-process Streamlink session, argument parsing (via Streamlink's own CLI parser), URL/quality resolution, metadata, and the stream-to-ffmpeg pump.
+  - In-process Streamlink session, argument parsing (via Streamlink's own CLI parser), URL/quality resolution (including the sorted list of selectable variants), metadata, the stream-to-ffmpeg pump, and `QualitySwitcher` (switches the pump to another variant without restarting ffmpeg).
 - `src/clippiti/services/mpvargs.py`
   - mpv options parse/filter/merge with force/allow/block behavior.
 - `src/clippiti/services/buffer.py`
@@ -59,6 +59,8 @@
   - `RecordingWorkflow` controller: recording start/stop and the post-stop container/remux decision.
 - `src/clippiti/ui/settings.py`
   - runtime-editable settings dialog.
+- `src/clippiti/ui/quality.py`
+  - `QualityPicker`: rotating quality list overlay opened with `Q` (selection always in the middle row; Up/Down rotate, Enter applies, Esc cancels).
 - `src/clippiti/ui/osd.py`
   - on-screen status overlay and snapshot thumbnail preview.
 - `src/clippiti/ui/notifier.py`

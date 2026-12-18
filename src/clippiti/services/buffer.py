@@ -13,7 +13,7 @@ import threading
 import time
 import ctypes
 
-from .slsession import StreamMetadata, StreamPump, open_stream
+from .slsession import QualitySwitcher, StreamMetadata, StreamPump, open_stream
 from streamlink.stream.stream import Stream, StreamIO
 
 
@@ -35,6 +35,7 @@ class SessionRuntime:
   status: str = "loading"
   stream_pump: StreamPump | None = None
   ffmpeg_proc: subprocess.Popen | None = None
+  quality_switcher: QualitySwitcher | None = None
 
   @property
   def buffer_seconds(self) -> int:

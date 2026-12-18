@@ -20,6 +20,7 @@ from .recorder import RecordingWorkflow
 from ..services.favicons import get_favicon
 from .notifier import Notifier
 from .osd import OsdOverlay
+from .quality import QualityPicker
 from .settings import SettingsDialog
 from .video import VideoSurface
 from ..model.config import ensure_output_dirs, normalize_config, save_config
@@ -28,6 +29,7 @@ from ..services.recording import AsyncRecordingService, RecordingConfig
 from ..services.remuxer import FfmpegJobResult, RemuxQueueService
 from ..services.snapshot import SnapshotConfig, SnapshotService
 from ..services.buffer import SessionRuntime
+from ..services.slsession import QualitySwitcher
 from ..services.avsync import AvDriftMonitor
 from ..app_context import AppContext
 
@@ -94,7 +96,8 @@ _HELP_TEXT = (
   "<tr><td align='center' style='padding-right: 20px;'>P</td><td>Pin / Unpin toolbar</td></tr>"
   "<tr><td align='center' style='padding-right: 20px;'>T</td><td>Next toolbar position (Shift+T to go back)</td></tr>"
   "<tr><td align='center' style='padding-right: 20px;'>K</td><td>Settings</td></tr>"
-  "<tr><td align='center' style='padding-right: 20px;'>Q</td><td>Quit</td></tr>"
+  "<tr><td align='center' style='padding-right: 20px;'>Q</td><td>Stream quality (\u2191/\u2193 to pick, Enter to apply, Esc to cancel)</td></tr>"
+  "<tr><td align='center' style='padding-right: 20px;'>X</td><td>Quit</td></tr>"
   "<tr><td align='center' style='padding-right: 20px;'>+/-</td><td>Volume up / down (also PgUp/PgDn or mouse wheel)</td></tr>"
   "</table>"
 )
@@ -148,6 +151,9 @@ class MainWindow(QMainWindow):
     self._reconnect_osd_shown = False
 
     self.osd = OsdOverlay(self.video)
+    self.quality_picker = QualityPicker(self.video)
+    self.quality_picker.selected.connect(self._on_quality_selected)
+    self._quality_switch_target: str | None = None
     self.notifier = Notifier(icon_path=ICON_PATH, parent=self)
     if not media_source:
       self.osd.show_message("Starting\u2026", persistent=True)
@@ -251,6 +257,7 @@ class MainWindow(QMainWindow):
     ffmpeg_terminated = self._is_terminated(ffmpeg_proc)
     if not (streamlink_terminated or ffmpeg_terminated):
       self._update_reconnect_osd(bool(getattr(streamlink_pump, "reconnecting", False)))
+      self._update_quality_switch_osd()
       return
 
     self._offline_close_pending = True
@@ -422,7 +429,56 @@ class MainWindow(QMainWindow):
     return f"volume {self.video.volume}%"
 
   def _toggle_recording(self) -> None:
+    switcher = self._quality_switcher()
+    if not self._recording_workflow.is_recording() and switcher is not None and switcher.pending:
+      self.osd.show_message("Record", "Wait for the quality switch")
+      return
     self._recording_workflow.toggle()
+
+  def _quality_switcher(self) -> QualitySwitcher | None:
+    return getattr(self._ctx.runtime, "quality_switcher", None) if self._ctx.runtime is not None else None
+
+  def _quality_action(self) -> None:
+    switcher = self._quality_switcher()
+    if switcher is None:
+      self.osd.show_message("Quality", "Not ready yet")
+      return
+    if self._ctx.recording.is_recording():
+      self.osd.show_message("Quality", "Disabled while recording")
+      return
+    if switcher.pending:
+      self.osd.show_message("Quality", f"Switching to {switcher.pending}\u2026")
+      return
+    if len(switcher.variants) < 2:
+      self.osd.show_message("Quality", f"Only {switcher.current} available")
+      return
+    self.osd.clear_message()
+    self.quality_picker.open(switcher.variants, switcher.current)
+
+  @pyqtSlot(str)
+  def _on_quality_selected(self, quality: str) -> None:
+    switcher = self._quality_switcher()
+    if switcher is None or quality == switcher.current:
+      return
+    if self._ctx.recording.is_recording():
+      self.osd.show_message("Quality", "Disabled while recording")
+      return
+    if not switcher.switch(quality):
+      self.osd.show_message("Quality", "Cannot switch right now")
+      return
+    self._quality_switch_target = quality
+    self.osd.show_message(f"Switching to {quality}\u2026", persistent=True)
+
+  def _update_quality_switch_osd(self) -> None:
+    target = self._quality_switch_target
+    switcher = self._quality_switcher()
+    if target is None or switcher is None or switcher.pending is not None:
+      return
+    self._quality_switch_target = None
+    if switcher.last_error:
+      self.osd.show_message("Quality", f"Could not switch to {target}")
+    else:
+      self.osd.show_message("Quality", switcher.current)
 
   @pyqtSlot(object)
   def _on_remux_job_finished(self, result_obj: object) -> None:
@@ -576,9 +632,14 @@ class MainWindow(QMainWindow):
       event.accept()
       return
 
-    if key == Qt.Key.Key_Q:
+    if key == Qt.Key.Key_X:
       event.accept()
       self.close()
+      return
+
+    if key == Qt.Key.Key_Q:
+      self._quality_action()
+      event.accept()
       return
 
     if key == Qt.Key.Key_K:

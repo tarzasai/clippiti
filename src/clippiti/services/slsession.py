@@ -7,13 +7,15 @@ This module owns:
 - parsing of Streamlink arguments through Streamlink's own CLI argument parser
   (so behavior matches the real `streamlink` command exactly),
 - resolving a URL + quality to a ready-to-open stream plus its metadata,
-- a background pump that reads stream bytes and writes them to ffmpeg's stdin.
+- a background pump that reads stream bytes and writes them to ffmpeg's stdin,
+- switching the pump to another quality variant without restarting ffmpeg.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import errno
 import logging
+import re
 import threading
 import time
 
@@ -34,6 +36,49 @@ log = logging.getLogger("clippiti")
 # errno values that mean "the reader (ffmpeg) went away", not a real stream error.
 _ACCEPTABLE_ERRNO = (errno.EPIPE, errno.EINVAL, errno.ECONNRESET)
 
+_TS_PACKET_SIZE = 188
+# How much of the old stream a quality switch may forward while looking for a frame start.
+_SWAP_SCAN_LIMIT = 4 * 1024 * 1024
+# Video PES starts seen without an access unit delimiter before accepting any PES start.
+_AUD_FALLBACK_PES = 30
+# H.264 (NAL type 9) and HEVC (NAL type 35) access unit delimiters, after a start code.
+_AUD_NAL_PREFIXES = (b"\x09", b"\x46\x01")
+
+
+def _read_quietly(fd: StreamIO, size: int) -> bytes:
+  try:
+    return fd.read(size)
+  except Exception:
+    return b""
+
+
+def _video_pes_starts(packets: bytes):
+  """Yield ``(offset, frame_start)`` for TS packets starting a video PES.
+
+  ``frame_start`` is True when the PES payload opens with an access unit
+  delimiter (a new frame begins exactly there); some encoders also start PES
+  packets mid-frame. Non-MPEG-TS data yields ``(offset, None)`` once and stops,
+  so the caller cuts there instead of scanning arbitrary bytes.
+  """
+  for offset in range(0, len(packets) - _TS_PACKET_SIZE + 1, _TS_PACKET_SIZE):
+    packet = packets[offset:offset + _TS_PACKET_SIZE]
+    if packet[0] != 0x47:
+      yield offset, None
+      return
+    if not packet[1] & 0x40:  # payload_unit_start_indicator
+      continue
+    adaptation = (packet[3] >> 4) & 0x3
+    if adaptation not in (1, 3):
+      continue
+    start = 4 + (1 + packet[4] if adaptation == 3 else 0)
+    if start + 9 > _TS_PACKET_SIZE or packet[start:start + 3] != b"\x00\x00\x01":
+      continue
+    if not 0xE0 <= packet[start + 3] <= 0xEF:
+      continue
+    payload = packet[start + 9 + packet[start + 8]:]
+    nal = payload[4:] if payload.startswith(b"\x00\x00\x00\x01") else payload[3:] if payload.startswith(b"\x00\x00\x01") else b""
+    yield offset, nal.startswith(_AUD_NAL_PREFIXES)
+
 
 class StreamOfflineError(RuntimeError):
   """The plugin reports the stream as unavailable, as opposed to a transient failure."""
@@ -53,6 +98,46 @@ class ResolvedStream:
   stream: Stream
   quality: str
   available: list[str]
+  # Selectable video variants, highest first (aliases such as "best" excluded).
+  variants: list[str] = field(default_factory=list)
+  # The concrete variant behind ``quality`` (e.g. "1080p60" when "best" was asked).
+  variant: str = ""
+  # Every stream the plugin returned, by name (aliases included).
+  streams: dict[str, Stream] = field(default_factory=dict)
+
+
+_RESOLUTION_RE = re.compile(r"^(\d+)p(\d+)?")
+_BITRATE_RE = re.compile(r"^(\d+)k$")
+
+
+def _variant_sort_key(name: str) -> tuple[int, ...] | None:
+  """Sort key for a selectable video variant name, or None if it is not one."""
+  match = _RESOLUTION_RE.match(name)
+  if match:
+    return (1, int(match.group(1)), int(match.group(2) or 0), -len(name))
+  match = _BITRATE_RE.match(name)
+  if match:
+    return (0, int(match.group(1)))
+  return None
+
+
+def selectable_variants(streams: dict[str, Stream]) -> list[str]:
+  """Return the video variants a user can pick from, highest quality first.
+
+  Synonyms (``best``/``worst``), audio-only and other non-resolution names are
+  left out; a stream object listed under several names appears once.
+  """
+  keyed = [(key, name) for name in streams if (key := _variant_sort_key(name)) is not None]
+  keyed.sort(reverse=True)
+  seen: set[int] = set()
+  result: list[str] = []
+  for _key, name in keyed:
+    if id(streams[name]) in seen:
+      continue
+    seen.add(id(streams[name]))
+    result.append(name)
+  return result
+
 
 
 class NonInteractiveUserInputRequester(UserInputRequester):
@@ -218,11 +303,19 @@ def resolve_stream(
     metadata.title,
   )
 
+  variants = selectable_variants(streams)
+  variant = chosen if chosen in variants else next(
+    (name for name in variants if streams[name] is streams[chosen]), chosen
+  )
+
   return ResolvedStream(
     metadata=metadata,
     stream=streams[chosen],
     quality=chosen,
     available=sorted(streams),
+    variants=variants,
+    variant=variant,
+    streams=dict(streams),
   )
 
 
@@ -287,6 +380,10 @@ class StreamPump:
     self.returncode: int | None = None
     self.reconnecting = False
     self.reconnect_count = 0
+    self.switch_count = 0
+    self._swap: tuple[StreamIO, bytes] | None = None
+    # Bytes written from the current stream, to switch streams at a TS packet boundary.
+    self._written = 0
 
   def start(self) -> None:
     self._thread.start()
@@ -300,34 +397,50 @@ class StreamPump:
       self.error = str(exc)
       log.debug("stream pump: unexpected error: %s", exc, exc_info=True)
     finally:
-      self.returncode = 1 if self.error else 0
+      with self._close_lock:
+        self.returncode = 1 if self.error else 0
+        swap, self._swap = self._swap, None
       try:
         self._stdin.close()
       except Exception:
         pass
       self._close_async(self._fd)
+      if swap is not None:
+        self._close_async(swap[0])
 
   def _pump_current(self) -> bool:
     """Pump the current stream until it ends. Returns False if the output side is gone."""
     fd = self._fd
     write = self._stdin.write
     try:
-      if self._prebuffer:
-        write(self._prebuffer)
-        self._prebuffer = b""
       while not self._stop.is_set():
+        if self._prebuffer:
+          write(self._prebuffer)
+          self._written += len(self._prebuffer)
+          self._prebuffer = b""
+        if self._swap is not None:
+          fd = self._apply_swap(fd)
+          continue
         try:
           data = fd.read(self._chunk_size)
         except Exception as exc:
           if self._stop.is_set():
             return True
+          if self._swap is not None:
+            log.debug("stream pump: read error before queued switch: %s", exc)
+            fd = self._apply_swap(fd)
+            continue
           self.error = str(exc) or type(exc).__name__
           log.debug("stream pump: read error: %s", exc, exc_info=True)
           return True
         if data == b"":
+          if self._swap is not None:
+            fd = self._apply_swap(fd)
+            continue
           log.debug("stream pump: stream ended")
           return True
         write(data)
+        self._written += len(data)
     except OSError as exc:
       if getattr(exc, "errno", None) in _ACCEPTABLE_ERRNO:
         log.debug("stream pump: output closed (%s)", exc)
@@ -335,6 +448,73 @@ class StreamPump:
         self.error = str(exc)
         log.debug("stream pump: write error: %s", exc, exc_info=True)
       return False
+    return True
+
+  def _apply_swap(self, fd: StreamIO) -> StreamIO:
+    """Switch to the stream queued by :meth:`replace_stream` at a clean MPEG-TS boundary."""
+    self._finish_old_stream(fd)
+
+    with self._close_lock:
+      swap, self._swap = self._swap, None
+      if swap is None:
+        return fd
+      self._fd = swap[0]
+    self._close_async(fd)
+    self._prebuffer = swap[1]
+    self._written = 0
+    self.switch_count += 1
+    log.info("stream pump: switched to the new stream")
+    return swap[0]
+
+  def _finish_old_stream(self, fd: StreamIO) -> None:
+    """Forward the old stream up to the start of its next video frame.
+
+    Cutting there (instead of mid-frame) leaves no truncated picture for the
+    decoder before the new stream's first keyframe.
+    """
+    write = self._stdin.write
+    # Complete the current 188-byte TS packet first.
+    missing = -self._written % _TS_PACKET_SIZE
+    while missing:
+      data = _read_quietly(fd, missing)
+      if not data:
+        return
+      write(data)
+      self._written += len(data)
+      missing -= len(data)
+
+    budget = _SWAP_SCAN_LIMIT
+    leftover = b""
+    plain_starts = 0
+    while budget > 0:
+      data = _read_quietly(fd, _TS_PACKET_SIZE * 64)
+      if not data:
+        return
+      buf = leftover + data
+      whole = len(buf) - len(buf) % _TS_PACKET_SIZE
+      leftover = buf[whole:]
+      for offset, frame_start in _video_pes_starts(buf[:whole]):
+        if frame_start is False and plain_starts < _AUD_FALLBACK_PES:
+          plain_starts += 1
+          continue
+        write(buf[:offset])
+        return
+      write(buf[:whole])
+      budget -= whole
+
+  def replace_stream(self, stream_fd: StreamIO, prebuffer: bytes = b"") -> bool:
+    """Queue an already open stream to replace the current one without stopping ffmpeg.
+
+    The pump thread applies the switch between reads. Returns False (and leaves
+    the caller to close ``stream_fd``) if the pump is stopping, finished or
+    reconnecting.
+    """
+    with self._close_lock:
+      if self._stop.is_set() or self.returncode is not None or self.reconnecting:
+        return False
+      previous, self._swap = self._swap, (stream_fd, prebuffer)
+    if previous is not None:
+      self._close_async(previous[0])
     return True
 
   def _reconnect(self) -> bool:
@@ -377,6 +557,7 @@ class StreamPump:
           return False
 
         self._prebuffer = prebuffer
+        self._written = 0
         self.error = None
         self.reconnect_count += 1
         log.info("stream pump: reconnected after %d attempt(s)", attempt)
@@ -424,4 +605,95 @@ def _close_quietly(fd: StreamIO) -> None:
     fd.close()
   except Exception:
     log.debug("stream pump: stream close failed", exc_info=True)
+
+
+# Opens a variant: ``(quality, strict) -> (stream_fd, prebuffer, variant)``. With
+# ``strict=False`` the opener may fall back to another quality (e.g. the CLI one).
+VariantOpener = Callable[[str, bool], tuple[StreamIO, bytes, str]]
+
+
+class CachedVariantOpener:
+  """:data:`VariantOpener` that reuses the streams resolved at startup for quality switches.
+
+  The variants of a live stream do not change, so a switch opens the stored
+  stream directly and skips the plugin round-trip. Only if that fails (e.g. an
+  expired playlist URL) is the stream resolved again. Reconnects (``strict=False``)
+  always resolve again, falling back to ``fallback_quality``.
+  """
+
+  def __init__(self, resolve: Callable[[str], ResolvedStream], fallback_quality: str, initial: ResolvedStream) -> None:
+    self._resolve = resolve
+    self._fallback_quality = fallback_quality
+    self._streams = dict(initial.streams)
+
+  def __call__(self, quality: str, strict: bool) -> tuple[StreamIO, bytes, str]:
+    cached = self._streams.get(quality) if strict else None
+    if cached is not None:
+      try:
+        return (*open_stream(cached), quality)
+      except Exception as exc:
+        log.info("quality: stored %s stream failed to open (%s); resolving again", quality, exc)
+
+    resolved = self._resolve(quality if strict else f"{quality},{self._fallback_quality}")
+    self._streams = dict(resolved.streams)
+    return (*open_stream(resolved.stream), resolved.variant)
+
+
+class QualitySwitcher:
+  """Tracks the stream variant being buffered and switches a :class:`StreamPump` to another one.
+
+  A switch resolves and opens the new variant on a background thread while the
+  current one keeps playing, then hands it to the pump, so the buffer and ffmpeg
+  keep running. If the new variant cannot be opened, nothing changes.
+  """
+
+  def __init__(self, opener: VariantOpener, current: str, variants: list[str]) -> None:
+    self._opener = opener
+    self._lock = threading.Lock()
+    self._pump: StreamPump | None = None
+    self.current = current
+    self.variants = list(variants)
+    self.pending: str | None = None
+    self.last_error: str | None = None
+
+  def attach(self, pump: StreamPump) -> None:
+    self._pump = pump
+
+  def reopen(self) -> tuple[StreamIO, bytes]:
+    """Reconnect callback for :class:`StreamPump`: reopen the current variant (with fallback)."""
+    fd, prebuffer, variant = self._opener(self.current, False)
+    if variant != self.current:
+      log.info("quality: reconnected as %s (was %s)", variant, self.current)
+      self.current = variant
+    return fd, prebuffer
+
+  def switch(self, quality: str) -> bool:
+    """Start switching to ``quality``. Returns False if not possible right now."""
+    with self._lock:
+      if self._pump is None or self.pending is not None or quality == self.current:
+        return False
+      self.pending = quality
+      self.last_error = None
+    log.info("quality: switching %s -> %s", self.current, quality)
+    threading.Thread(target=self._run_switch, args=(quality,), name="clippiti-quality-switch", daemon=True).start()
+    return True
+
+  def _run_switch(self, quality: str) -> None:
+    error: str | None = None
+    try:
+      fd, prebuffer, variant = self._opener(quality, True)
+    except Exception as exc:
+      error = str(exc) or type(exc).__name__
+    else:
+      pump = self._pump
+      if pump is not None and pump.replace_stream(fd, prebuffer):
+        self.current = variant
+      else:
+        error = "stream is not running"
+        _close_quietly(fd)
+    if error:
+      log.warning("quality: switch to %s failed: %s", quality, error)
+    with self._lock:
+      self.last_error = error
+      self.pending = None
 

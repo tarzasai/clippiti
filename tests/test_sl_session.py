@@ -404,3 +404,229 @@ def test_parse_streamlink_tokens_unknown_flag(monkeypatch) -> None:
   with pytest.raises(RuntimeError) as exc:
     ss.parse_streamlink_tokens(session, ["--definitely-not-a-flag", "value"])
   assert "unrecognized" in str(exc.value).lower()
+
+
+def test_selectable_variants_sorted_without_aliases() -> None:
+  s1080, s720, s480 = object(), object(), object()
+  streams = {
+    "480p": s480,
+    "1080p60": s1080,
+    "720p": s720,
+    "audio_only": object(),
+    "best": s1080,
+    "worst": s480,
+  }
+  assert ss.selectable_variants(streams) == ["1080p60", "720p", "480p"]
+
+
+def test_selectable_variants_bitrate_names_and_fps_order() -> None:
+  streams = {"720p": object(), "720p60": object(), "2500k": object(), "800k": object()}
+  assert ss.selectable_variants(streams) == ["720p60", "720p", "2500k", "800k"]
+
+
+def test_resolve_stream_maps_alias_to_variant(monkeypatch) -> None:
+  _patch_parse(monkeypatch)
+  top = object()
+  streams = {"1080p60": top, "480p": object(), "best": top}
+  session = _FakeSession(_FakePluginClass(_FakePlugin(streams, {})))
+
+  resolved = ss.resolve_stream(session, "https://twitch.tv/x", "best", [])
+  assert resolved.quality == "best"
+  assert resolved.variant == "1080p60"
+  assert resolved.variants == ["1080p60", "480p"]
+
+
+def _ts(tag: bytes, packets: int) -> bytes:
+  return (tag * 188)[:188] * packets
+
+
+def _ts_packet(fill: bytes, pes: bytes | None = None) -> bytes:
+  # Sync byte, PID 0x100, payload only; a PES start sets payload_unit_start and
+  # carries a video PES header (with PTS) followed by ``pes`` elementary data.
+  header = bytes([0x47, 0x41 if pes is not None else 0x01, 0x00, 0x10])
+  payload = b""
+  if pes is not None:
+    payload = b"\x00\x00\x01\xe0\x00\x00\x80\x80\x05" + b"\x21\x00\x01\x00\x01" + pes
+  return (header + payload + fill * 188)[:188]
+
+
+_AUD = b"\x00\x00\x00\x01\x09\xf0"
+_MID_FRAME = b"\x00\x00\x01\x01\x9e"  # a slice continuing the previous frame
+
+
+def test_stream_pump_switch_cuts_old_stream_at_next_video_frame() -> None:
+  old_data = _ts_packet(b"a") + _ts_packet(b"b", pes=_MID_FRAME) + _ts_packet(b"c", pes=_AUD) + _ts_packet(b"d")
+  switched = threading.Event()
+
+  class _OldFd(_FakeFd):
+    def __init__(self, data):
+      super().__init__([])
+      self._buf = bytearray(data)
+
+    def read(self, size):
+      if not self._buf:
+        switched.wait(timeout=2.0)
+        return b""
+      chunk = bytes(self._buf[:min(size, 100)])
+      del self._buf[:len(chunk)]
+      return chunk
+
+  old = _OldFd(old_data)
+  new_prebuffer = _ts_packet(b"N", pes=_AUD)
+  new = _FakeFd([_ts_packet(b"M")])
+  stdin = _FakeStdin()
+  pump = StreamPump(old, stdin)
+
+  # Queue the switch mid-packet: the pump must finish packet "a", pass the mid-frame
+  # PES "b" and cut before the access unit delimiter starting frame "c".
+  orig_write = stdin.write
+
+  def write(chunk):
+    orig_write(chunk)
+    if len(stdin.data) == 100:
+      assert pump.replace_stream(new, new_prebuffer)
+
+  stdin.write = write
+  pump.start()
+  pump._thread.join(timeout=2.0)
+  switched.set()
+  pump.stop()
+
+  assert bytes(stdin.data) == old_data[:2 * 188] + new_prebuffer + _ts_packet(b"M")
+  assert pump.switch_count == 1
+  assert old.closed is True
+  assert new.closed is True
+
+
+def test_video_pes_starts_detects_aud_with_short_start_code() -> None:
+  packets = _ts_packet(b"x") + _ts_packet(b"y", pes=b"\x00\x00\x01\x09\xf0") + _ts_packet(b"z", pes=_MID_FRAME)
+  assert list(ss._video_pes_starts(packets)) == [(188, True), (376, False)]
+  assert list(ss._video_pes_starts(b"\x00" * 376)) == [(0, None)]
+
+
+def test_stream_pump_replace_stream_rejected_after_stop() -> None:
+  pump = StreamPump(_FakeFd([]), _FakeStdin())
+  pump._stop.set()
+  assert pump.replace_stream(_FakeFd([]), b"") is False
+
+
+def test_quality_switcher_switches_and_keeps_current_on_failure() -> None:
+  opened = []
+
+  def opener(quality, strict):
+    opened.append((quality, strict))
+    if quality == "160p":
+      raise RuntimeError("quality '160p' is not available")
+    return _FakeFd([]), b"pre", quality
+
+  class _Pump:
+    def __init__(self):
+      self.replaced = []
+
+    def replace_stream(self, fd, prebuffer):
+      self.replaced.append(prebuffer)
+      return True
+
+  pump = _Pump()
+  switcher = ss.QualitySwitcher(opener, "1080p60", ["1080p60", "480p", "160p"])
+  assert switcher.switch("480p") is False  # no pump attached yet
+  switcher.attach(pump)
+  assert switcher.switch("1080p60") is False  # already playing
+
+  assert switcher.switch("480p") is True
+  _wait_for(lambda: switcher.pending is None)
+  assert switcher.current == "480p"
+  assert switcher.last_error is None
+  assert pump.replaced == [b"pre"]
+
+  assert switcher.switch("160p") is True
+  _wait_for(lambda: switcher.pending is None)
+  assert switcher.current == "480p"
+  assert "not available" in (switcher.last_error or "")
+  assert opened == [("480p", True), ("160p", True)]
+
+
+def test_quality_switcher_reopen_follows_fallback_variant() -> None:
+  def opener(quality, strict):
+    assert strict is False
+    return _FakeFd([]), b"", "720p"
+
+  switcher = ss.QualitySwitcher(opener, "1080p60", ["1080p60", "720p"])
+  fd, prebuffer = switcher.reopen()
+  assert prebuffer == b""
+  assert switcher.current == "720p"
+
+
+def _wait_for(predicate, timeout: float = 2.0) -> None:
+  deadline = time.monotonic() + timeout
+  while not predicate():
+    assert time.monotonic() < deadline, "condition not met in time"
+    time.sleep(0.01)
+
+
+class _OpenableStream:
+  def __init__(self, data: bytes = b"data", fail: bool = False) -> None:
+    self._data = data
+    self._fail = fail
+
+  def open(self):
+    if self._fail:
+      raise ss.StreamError("403 Client Error: Forbidden")
+    return _FakeFd([self._data])
+
+
+def _resolved(streams, quality, variant=None):
+  return ss.ResolvedStream(
+    metadata=StreamMetadata("twitch", "a", "c", "t"),
+    stream=streams[quality],
+    quality=quality,
+    available=sorted(streams),
+    variant=variant or quality,
+    streams=streams,
+  )
+
+
+def test_cached_opener_switch_reuses_startup_streams() -> None:
+  streams = {"1080p60": _OpenableStream(b"hd"), "480p": _OpenableStream(b"sd")}
+
+  def resolve(quality):
+    raise AssertionError("must not resolve again")
+
+  opener = ss.CachedVariantOpener(resolve, "best", _resolved(streams, "1080p60"))
+  fd, prebuffer, variant = opener("480p", True)
+  assert (prebuffer, variant) == (b"sd", "480p")
+
+
+def test_cached_opener_resolves_again_when_stored_stream_fails() -> None:
+  fresh = {"1080p60": _OpenableStream(b"hd"), "480p": _OpenableStream(b"fresh")}
+  asked = []
+
+  def resolve(quality):
+    asked.append(quality)
+    return _resolved(fresh, quality)
+
+  stale = {"1080p60": _OpenableStream(b"hd"), "480p": _OpenableStream(fail=True)}
+  opener = ss.CachedVariantOpener(resolve, "best", _resolved(stale, "1080p60"))
+  _fd, prebuffer, variant = opener("480p", True)
+  assert (prebuffer, variant, asked) == (b"fresh", "480p", ["480p"])
+
+  # The refreshed streams are reused by the next switch.
+  _fd, prebuffer, _variant = opener("480p", True)
+  assert prebuffer == b"fresh"
+  assert asked == ["480p"]
+
+
+def test_cached_opener_reconnect_always_resolves_with_fallback() -> None:
+  streams = {"720p": _OpenableStream(b"hd"), "best": None}
+  streams["best"] = streams["720p"]
+  asked = []
+
+  def resolve(quality):
+    asked.append(quality)
+    return _resolved(streams, "best", variant="720p")
+
+  opener = ss.CachedVariantOpener(resolve, "best", _resolved(streams, "720p"))
+  _fd, _prebuffer, variant = opener("1080p60", False)
+  assert asked == ["1080p60,best"]
+  assert variant == "720p"
+
