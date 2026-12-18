@@ -636,12 +636,18 @@ class CachedVariantOpener:
   stream directly and skips the plugin round-trip. Only if that fails (e.g. an
   expired playlist URL) is the stream resolved again. Reconnects (``strict=False``)
   always resolve again, falling back to ``fallback_quality``.
+
+  Every lookup (reconnects and :meth:`refresh`) also updates :attr:`metadata`,
+  so a changed stream title or category is picked up.
   """
 
   def __init__(self, resolve: Callable[[str], ResolvedStream], fallback_quality: str, initial: ResolvedStream) -> None:
     self._resolve = resolve
     self._fallback_quality = fallback_quality
     self._streams = dict(initial.streams)
+    # Lookups reconfigure the shared Streamlink session, so they must not overlap.
+    self._resolve_lock = threading.Lock()
+    self.metadata = initial.metadata
 
   def __call__(self, quality: str, strict: bool) -> tuple[StreamIO, bytes, str]:
     cached = self._streams.get(quality) if strict else None
@@ -651,9 +657,48 @@ class CachedVariantOpener:
       except Exception as exc:
         log.info("quality: stored %s stream failed to open (%s); resolving again", quality, exc)
 
-    resolved = self._resolve(quality if strict else f"{quality},{self._fallback_quality}")
-    self._streams = dict(resolved.streams)
+    resolved = self._lookup(quality if strict else f"{quality},{self._fallback_quality}")
     return (*open_stream(resolved.stream), resolved.variant)
+
+  def refresh(self) -> None:
+    """Look the stream up again to update :attr:`metadata` (and the stored streams)."""
+    self._lookup(self._fallback_quality)
+
+  def _lookup(self, quality: str) -> ResolvedStream:
+    with self._resolve_lock:
+      resolved = self._resolve(quality)
+    self._streams = dict(resolved.streams)
+    if resolved.metadata != self.metadata:
+      log.info(
+        "metadata: updated author=%s category=%s title=%s",
+        resolved.metadata.author, resolved.metadata.category, resolved.metadata.title,
+      )
+      self.metadata = resolved.metadata
+    return resolved
+
+
+class MetadataRefresher:
+  """Background thread calling :meth:`CachedVariantOpener.refresh` periodically."""
+
+  def __init__(self, opener: CachedVariantOpener, interval_s: float = 60.0) -> None:
+    self._opener = opener
+    self._interval_s = interval_s
+    self._stop = threading.Event()
+    self._thread = threading.Thread(target=self._run, name="clippiti-metadata-refresh", daemon=True)
+
+  def start(self) -> None:
+    self._thread.start()
+
+  def stop(self) -> None:
+    self._stop.set()
+
+  def _run(self) -> None:
+    while not self._stop.wait(self._interval_s):
+      try:
+        self._opener.refresh()
+      except Exception as exc:
+        # Offline or transient failures are the reconnect logic's business.
+        log.debug("metadata: refresh failed: %s", exc)
 
 
 class QualitySwitcher:

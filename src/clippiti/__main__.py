@@ -28,6 +28,7 @@ from .model.config import resolve_config_path
 from .model.config import resolve_workdir
 from .model.config import save_config
 from .services.slsession import CachedVariantOpener
+from .services.slsession import MetadataRefresher
 from .services.slsession import create_session
 from .services.slsession import QualitySwitcher
 from .services.slsession import resolve_stream
@@ -295,6 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     if pipeline.stream_pump is not None:
       switcher.attach(pipeline.stream_pump)
       pipeline.quality_switcher = switcher
+    pipeline.metadata_source = open_variant
+    pipeline.metadata_refresher = MetadataRefresher(open_variant, interval_s=60.0)
+    pipeline.metadata_refresher.start()
     return pipeline
 
   def handle_startup_status(window: MainWindow, message: str) -> None:

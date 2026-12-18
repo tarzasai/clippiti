@@ -38,3 +38,15 @@ def test_title_without_quality_keeps_plain_platform() -> None:
   window.set_stream_metadata(SimpleNamespace(author="a", title="t", category="c", plugin="kick"))
   assert window.title == "a - t - c [kick] - clippiti"
 
+
+def test_title_and_runtime_follow_refreshed_metadata() -> None:
+  window = _Window()
+  window.set_stream_metadata(SimpleNamespace(author="a", title="old", category="c", plugin="twitch"), "720p")
+  fresh = SimpleNamespace(author="a", title="new", category="IRL", plugin="twitch")
+  runtime = SimpleNamespace(metadata_source=SimpleNamespace(metadata=fresh), stream_title="old", stream_category="c", stream_author="a")
+  window._ctx.runtime = runtime
+  window.switcher = SimpleNamespace(current="720p")
+
+  window._sync_title()
+  assert window.title == "a - new - IRL [twitch \u00b7 720p] - clippiti"
+  assert (runtime.stream_title, runtime.stream_category) == ("new", "IRL")

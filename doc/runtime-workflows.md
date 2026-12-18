@@ -46,6 +46,8 @@ sequenceDiagram
 
 The same ffmpeg process keeps running, so the buffer, playlist and player are not restarted; mpv picks up the resolution change in-band. The cut happens at an MPEG-TS packet boundary, right before an access unit delimiter of the old stream, so no truncated frame reaches the decoder. The streams resolved at startup are reused, so a switch skips the plugin lookup; only if the stored stream fails to open (e.g. an expired playlist URL) is the stream resolved again. If the new variant still cannot be opened, nothing changes. Reconnects always resolve again: they reopen the current variant, falling back to the CLI `<quality>` list if it disappeared. The window title shows the current variant (`[twitch · 720p60]`) and follows switches and fallbacks.
 
+Stream metadata (title, category) is kept current: every reconnect lookup updates it, and a background thread looks the stream up again every 60 seconds. Changes update the window title and the names of clips, recordings and snapshots saved afterwards; failed refreshes are ignored (reconnects handle a stream that is really gone).
+
 Clips taken from a buffer range spanning a switch contain both resolutions.
 
 ## 3. Clip Export

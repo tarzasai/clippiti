@@ -13,7 +13,7 @@ import threading
 import time
 import ctypes
 
-from .slsession import QualitySwitcher, StreamMetadata, StreamPump, open_stream
+from .slsession import CachedVariantOpener, MetadataRefresher, QualitySwitcher, StreamMetadata, StreamPump, open_stream
 from streamlink.stream.stream import Stream, StreamIO
 
 
@@ -36,6 +36,9 @@ class SessionRuntime:
   stream_pump: StreamPump | None = None
   ffmpeg_proc: subprocess.Popen | None = None
   quality_switcher: QualitySwitcher | None = None
+  # Holds the latest stream metadata (updated by reconnects and the refresher).
+  metadata_source: CachedVariantOpener | None = None
+  metadata_refresher: MetadataRefresher | None = None
 
   @property
   def buffer_seconds(self) -> int:
@@ -236,6 +239,9 @@ def start_single_session_pipeline(
 
 def terminate_runtime(runtime: SessionRuntime) -> None:
   log.debug("buffer_engine: terminating runtime for segment_dir=%s", runtime.segment_dir)
+
+  if runtime.metadata_refresher is not None:
+    runtime.metadata_refresher.stop()
 
   # Stop the stream pump first so it stops feeding ffmpeg and closes its stdin.
   if runtime.stream_pump is not None:

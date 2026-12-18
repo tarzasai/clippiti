@@ -642,3 +642,41 @@ def test_resolve_stream_matches_resolution_variants(monkeypatch) -> None:
   assert ss.resolve_stream(session, "https://twitch.tv/x", "480p", []).quality == "480p_alt"
   # Unknown resolutions and non-resolution names still fall through to the next candidate.
   assert ss.resolve_stream(session, "https://twitch.tv/x", "1080p,hd,best", []).quality == "best"
+
+
+def test_cached_opener_lookups_update_metadata_and_streams() -> None:
+  fresh = {"720p": _OpenableStream(b"fresh")}
+  new_meta = StreamMetadata("twitch", "a", "IRL", "new title")
+  asked = []
+
+  def resolve(quality):
+    asked.append(quality)
+    resolved = _resolved(fresh, "720p")
+    resolved.metadata = new_meta
+    return resolved
+
+  opener = ss.CachedVariantOpener(resolve, "720p,best", _resolved({"720p": _OpenableStream(fail=True)}, "720p"))
+  opener.refresh()
+  assert asked == ["720p,best"]
+  assert opener.metadata == new_meta
+  # The refreshed streams replace the stale stored ones.
+  _fd, prebuffer, _variant = opener("720p", True)
+  assert prebuffer == b"fresh"
+  assert asked == ["720p,best"]
+
+
+def test_metadata_refresher_calls_refresh_and_survives_errors() -> None:
+  calls = []
+
+  class _Opener:
+    def refresh(self):
+      calls.append(True)
+      if len(calls) == 1:
+        raise ss.StreamOfflineError("offline")
+
+  refresher = ss.MetadataRefresher(_Opener(), interval_s=0.01)
+  refresher.start()
+  _wait_for(lambda: len(calls) >= 3)
+  refresher.stop()
+  refresher._thread.join(timeout=2.0)
+  assert not refresher._thread.is_alive()

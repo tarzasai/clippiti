@@ -252,10 +252,24 @@ class MainWindow(QMainWindow):
     self.setWindowTitle(f"{metadata.author} - {metadata.title} - {metadata.category} [{platform}] - clippiti")
 
   def _sync_title(self) -> None:
-    # Follows quality switches and reconnects that fell back to another variant.
+    # Follows quality switches, reconnects that fell back to another variant, and
+    # title/category changes picked up by reconnects or the periodic refresh.
+    changed = False
     switcher = self._quality_switcher()
     if switcher is not None and switcher.current != self._title_quality:
       self._title_quality = switcher.current
+      changed = True
+    runtime = self._ctx.runtime
+    source = getattr(runtime, "metadata_source", None) if runtime is not None else None
+    metadata = getattr(source, "metadata", None)
+    if metadata is not None and metadata != self._stream_metadata:
+      self._stream_metadata = metadata
+      # Saved file names use the runtime's copy.
+      runtime.stream_title = metadata.title
+      runtime.stream_category = metadata.category
+      runtime.stream_author = metadata.author
+      changed = True
+    if changed:
       self._refresh_window_title()
 
   def set_media_source(self, media_source: str) -> None:
